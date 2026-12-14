@@ -18,8 +18,10 @@ impression:
    be a one-day relief spike. This replaces the old test (down >= 3% today on heavy volume
    => WAIT, otherwise buy), which fired WAIT on red days and CLEAN on green ones — i.e. it
    bought bounces and waited on drops.
-3. BUY TRANCHE — in a CORRECTION or DOWNTREND new money goes in on a schedule (one small
-   tranche every N trading sessions) instead of every session the cash allows.
+3. BUY TRANCHE — in a CORRECTION or DOWNTREND, idle cash ALREADY IN THE ACCOUNT is deployed
+   on a schedule (one small tranche every N trading sessions) instead of every session the
+   cash allows. It paces existing cash; it never invites a deposit (the portfolio funds
+   itself) and is $0 when there is no idle cash.
 
 All thresholds are mine, not Chris's, chosen after seeing the Oct-Nov 2026 drawdown
 (in-sample). They are named constants so they can be moved without touching the logic.
@@ -312,12 +314,17 @@ def buy_budget(
     recent_orders: list[dict],
     pending_orders: list[dict],
     today: str,
+    idle_cash: float = 0.0,
 ) -> dict | None:
     """The session's regime buy cap, or None when no cap applies (UPTREND / no regime).
 
-    {regime, tranche_usd, spacing, last_buy, sessions_since, due, budget_usd, next_due}
-    budget_usd is the cap on NET NEW money (buy dollars beyond same-session sale proceeds)
-    this session: the tranche when one is due, else 0. The last buy is the newest filled or pending buy of ANY symbol — including ones
+    {regime, tranche_usd, spacing, last_buy, sessions_since, due, idle_cash, budget_usd, next_due}
+    budget_usd caps how much IDLE CASH ALREADY IN THE ACCOUNT (buy dollars beyond same-session
+    sale proceeds) may be deployed this session: min(tranche, idle_cash) when a tranche is due,
+    else 0. It is never money from outside — the portfolio funds itself (Chris, 2026-12-02: a
+    "$45 net new allowance" on a $0-cash account read as an invitation to deposit). Before this
+    was clamped to idle_cash the report and TL;DR advertised a phantom allowance and kept it
+    "due" for the next session. The last buy is the newest filled or pending buy of ANY symbol — including ones
     made by hand, which is what the order history reports."""
     if not regime or regime["label"] not in TRANCHE_SCHEDULE:
         return None
@@ -334,10 +341,11 @@ def buy_budget(
     next_due = None
     if not due and last is not None:
         next_due = np.busday_offset(last.isoformat(), spacing, roll="forward").astype(str)
+    idle = round(max(idle_cash, 0.0), 2)
     return {
         "regime": regime["label"], "tranche_usd": tranche, "tranche_pct": pct, "spacing": spacing,
         "last_buy": last.isoformat() if last else None, "sessions_since": since,
-        "due": due, "budget_usd": tranche if due else 0.0, "next_due": str(next_due) if next_due else None,
+        "due": due, "idle_cash": idle, "budget_usd": min(tranche, idle) if due else 0.0, "next_due": str(next_due) if next_due else None,
     }
 
 
@@ -346,15 +354,21 @@ def buy_budget_lines(b: dict | None) -> list[str]:
         return []
     last = f"last buy {b['last_buy']} ({b['sessions_since']} trading sessions ago)" if b["last_buy"] else "no buy in the order history"
     head = (
-        f"REGIME BUY CAP: {b['regime']} — caps NET NEW MONEY only (buys beyond the proceeds of sales "
-        f"written in TRIMS/EXITS this session); a buy funded by trimming a winner is a rotation and is "
-        f"not capped. New money comes in one tranche per {b['spacing']} trading sessions, "
-        f"{b['tranche_pct']:.0f}% of the portfolio (${b['tranche_usd']:.2f}) at a time; {last}."
+        f"REGIME BUY CAP: {b['regime']} — paces how fast IDLE CASH already in the account is deployed. "
+        f"This portfolio funds itself: no money is ever added from outside, so this is never an "
+        f"allowance to add capital. A buy funded by trimming a winner is a rotation and is not capped. "
+        f"Idle cash goes in one tranche per {b['spacing']} trading sessions, at most "
+        f"{b['tranche_pct']:.0f}% of the portfolio (${b['tranche_usd']:.2f}); {last}."
     )
+    if b["budget_usd"] > 0:
+        return [head, f"A tranche IS due and idle cash is available: at most ${b['budget_usd']:.2f} of the "
+                      f"${b['idle_cash']:.2f} idle cash may be deployed this session, and it needs a very good, "
+                      f"named reason."]
     if b["due"]:
-        return [head, f"A tranche IS due: net new money this session may not exceed ${b['budget_usd']:.2f}, "
-                      f"and adding it needs a very good, named reason."]
-    return [head, f"NO tranche is due today (next one {b['next_due']}): net new money this session is $0.00 — "
+        return [head, "A tranche is due but there is NO idle cash, so there is nothing to deploy: total BUYS may "
+                      "not exceed the sale proceeds in TRIMS/EXITS. Do not mention a tranche, allowance or "
+                      "'new money' in the output, and do not suggest adding funds."]
+    return [head, f"NO tranche is due today (next one {b['next_due']}): idle cash stays put — "
                   f"total BUYS may not exceed the sale proceeds in TRIMS/EXITS."]
 
 

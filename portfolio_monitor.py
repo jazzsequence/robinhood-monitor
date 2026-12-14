@@ -623,21 +623,24 @@ CLAUDE_SYSTEM_PROMPT = (
     "checks you ran or the positions you looked at. "
     "\"Nothing to trim\" next to "
     "an exit recommended elsewhere in the analysis is a contradiction.\n\n"
-    "REGIME BUY CAP — HARD CONSTRAINT: This portfolio is self-sustaining: buys are normally "
-    "funded by trimming a winner, which is a rotation, adds no exposure, and is NOT limited by "
-    "the cap. If the MARKET REGIME section carries a REGIME BUY CAP, it limits only NET NEW "
-    "MONEY — buy dollars beyond the proceeds of sales you write in TRIMS/EXITS this same session "
-    "(idle cash or a deposit). Net new money in a CORRECTION or DOWNTREND is the exception and "
-    "needs a very good, named reason to add; it goes in on a schedule, one tranche per N trading "
-    "sessions, and idle cash waiting is the strategy, not a missed opportunity. When the cap says "
-    "no tranche is due, total BUYS may not exceed that session's sale proceeds (any excess is "
-    "removed after you write it) — and say in one sentence when the next tranche is due. A "
-    "sale-funded buy still has to pass every other test (stabilized CLEAN or SCALE_IN dip, "
-    "worthwhile target, the OPPORTUNITY COST CHECK): the cap being silent about it does not make "
-    "it good, and in a DOWNTREND a rotation has to beat simply holding the winner. When a tranche "
-    "is due, you may add up to it in net new money to the best CLEAN or SCALE_IN dip candidate "
-    "that passes the worthwhile-target check; if none does, spend nothing and say so — an unspent "
-    "tranche stays due. In an UPTREND there is no cap and the normal deploy rules apply.\n\n"
+    "REGIME BUY CAP — HARD CONSTRAINT: This portfolio is self-sustaining: no money is ever added "
+    "from outside, and buys are normally funded by trimming a winner, which is a rotation, adds no "
+    "exposure, and is NOT limited by the cap. If the MARKET REGIME section carries a REGIME BUY "
+    "CAP, it only paces IDLE CASH ALREADY IN THE ACCOUNT — buy dollars beyond the proceeds of "
+    "sales you write in TRIMS/EXITS this same session. It is never an allowance to add capital: "
+    "with $0 idle cash there is nothing for it to govern, so say nothing about a tranche, "
+    "allowance or 'new money' (not in the analysis and not in the TL;DR). In a CORRECTION or "
+    "DOWNTREND, deploying idle cash needs a very good, named reason and goes in on a schedule, one "
+    "tranche per N trading sessions; idle cash waiting is the strategy, not a missed opportunity. "
+    "When the cap says no tranche is due, total BUYS may not exceed that session's sale proceeds "
+    "(any excess is removed after you write it) — and when idle cash exists, say in one sentence "
+    "when the next tranche is due. A sale-funded buy still has to pass every other test "
+    "(stabilized CLEAN or SCALE_IN dip, worthwhile target, the OPPORTUNITY COST CHECK): the cap "
+    "being silent about it does not make it good, and in a DOWNTREND a rotation has to beat "
+    "simply holding the winner. When a tranche is due and idle cash exists, you may deploy up to "
+    "the stated amount into the best CLEAN or SCALE_IN dip candidate that passes the "
+    "worthwhile-target check; if none does, spend nothing and say so. In an UPTREND there is no "
+    "cap and the normal deploy rules apply.\n\n"
     "BUYS: State total capital available (cash + trim proceeds) in one line. Then one bold action "
     "line per buy (e.g. **BUY MRVL — $35**) with one sentence of reasoning. "
     "Do not include a capital math summary — state each buy exactly once. "
@@ -3690,9 +3693,13 @@ def build_prompt(summary: dict) -> str:
             "naming it and the figures behind it, and judge today's move against it — a one-day "
             "rally or drop is noise unless a regime figure changed."
             + (
-                f" The REGIME BUY CAP limits NET NEW MONEY (buys beyond same-session sale proceeds) to "
-                f"${budget['budget_usd']:.2f}"
-                + (f" (no tranche due until {budget['next_due']}: BUYS may not exceed what your TRIMS/EXITS fund)." if not budget["due"] else ".")
+                f" The REGIME BUY CAP limits deployment of idle cash already in the account (buys beyond "
+                f"same-session sale proceeds) to ${budget['budget_usd']:.2f}"
+                + (
+                    " — BUYS may not exceed what your TRIMS/EXITS fund; do not mention a tranche or "
+                    "allowance in the TL;DR or analysis."
+                    if budget["budget_usd"] <= 0 else "."
+                )
                 if budget else ""
             )
         )
@@ -4109,13 +4116,13 @@ def strip_regime_buys(
 
     This portfolio is self-sustaining (Chris, 2026-11-24): buys are normally funded by trimming a
     winner, which is a rotation and adds no exposure, so a sale-funded buy is not capped here.
-    Only dollars that did NOT come from sales written in this analysis — idle cash or fresh
-    deposits — count against the cap. allowed = same-session sale proceeds + budget_usd (the
-    tranche when one is due, else 0).
+    Only dollars that did NOT come from sales written in this analysis — idle cash already in the
+    account — count against the cap. allowed = same-session sale proceeds + budget_usd (the
+    tranche capped at idle cash when one is due, else 0; so $0 cash means $0 net new money).
 
-    No tranche due: BUY lines are dropped, in order, once they would push total buys past the
+    No deployable idle cash (no tranche due, or none to spend): BUY lines are dropped, in order, once they would push total buys past the
     sale proceeds (no override word — the schedule is the point, and "this one is different" is
-    how a daily buy habit comes back). Tranche due: an overspend is only logged, because
+    how a daily buy habit comes back). Idle cash deployable: an overspend is only logged, because
     rewriting dollar amounts in prose is guesswork (same call as _warn_if_cluster_cut_ignored).
     A dropped buy can leave its funding trim in TRIMS/EXITS; that is logged."""
     if not budget:
@@ -4124,7 +4131,7 @@ def strip_regime_buys(
     allowed = proceeds + budget["budget_usd"]
     tol = 0.5  # rounding slack on dollar amounts the model wrote
 
-    if not budget["due"]:
+    if budget["budget_usd"] <= 0:
         spent = 0.0
         no_amount: list[str] = []
 
@@ -4147,8 +4154,9 @@ def strip_regime_buys(
         result, dropped = _strip_buy_lines(analysis, over_cap)
         if dropped:
             log.warning(
-                f"Dropped BUY of {sorted(set(dropped))}: REGIME BUY CAP ({budget['regime']}) — no tranche is "
-                f"due until {budget['next_due']}, and only ${proceeds:.2f} of same-session sales fund buys. "
+                f"Dropped BUY of {sorted(set(dropped))}: REGIME BUY CAP ({budget['regime']}) — no idle cash is "
+                f"deployable this session (next tranche {budget['next_due'] or 'due, but no idle cash'}), and only "
+                f"${proceeds:.2f} of same-session sales fund buys. "
                 "Any trim written to fund a dropped buy is still in TRIMS/EXITS"
             )
         if no_amount:
@@ -5554,13 +5562,14 @@ def main():
     }
     try:
         summary["buy_budget"] = market_regime.buy_budget(
-            regime, total_value, recent_orders, pending_orders, today
+            regime, total_value, recent_orders, pending_orders, today, idle_cash=uncommitted_cash
         )
         if summary["buy_budget"]:
             b = summary["buy_budget"]
             log.info(
                 f"Regime buy cap: {b['regime']} tranche ${b['tranche_usd']:.2f} every {b['spacing']} sessions; "
-                f"last buy {b['last_buy']} -> {'DUE' if b['due'] else 'not due until ' + str(b['next_due'])}"
+                f"last buy {b['last_buy']} -> {'DUE' if b['due'] else 'not due until ' + str(b['next_due'])}; "
+                f"idle cash ${b['idle_cash']:.2f} -> deployable cap ${b['budget_usd']:.2f}"
             )
     except Exception as e:
         log.warning(f"Regime buy budget failed: {e}")
